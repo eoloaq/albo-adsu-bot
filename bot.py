@@ -11,19 +11,20 @@ INTERVALLO (facoltativa, predefinita 120). Non servono librerie esterne.
 import html
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ENTE = "80004530665"
 ALBO = os.environ.get("ALBO_URL", "https://albo.tinnvision.cloud")
 TELEGRAM = os.environ.get("TELEGRAM_URL", "https://api.telegram.org")
 STATO = Path(__file__).with_name("visti.json")
-NS = "{http://it.tinn.albo/albo-schema}"
+CAMPI = ("progressivo", "tipologia", "provenienza", "periodo-pubblicazione",
+         "num-reg-gen", "data-reg-gen", "oggetto")
 
 
 def scarica(url, tentativi=3):
@@ -43,14 +44,25 @@ def scarica(url, tentativi=3):
 
 
 def leggi_albo():
-    """Atti attualmente in pubblicazione, dal più vecchio al più recente."""
-    radice = ET.fromstring(scarica(f"{ALBO}/export/xml?wich=&ente={ENTE}"))
-    if radice.tag != NS + "albo":
+    """Atti attualmente in pubblicazione, dal più vecchio al più recente.
+
+    L'albo non codifica caratteri come "&" negli oggetti, quindi l'XML può non
+    essere valido: i campi si estraggono uno a uno invece di usare un parser.
+    """
+    testo = scarica(f"{ALBO}/export/xml?wich=&ente={ENTE}").decode("utf-8", "replace")
+    if "<albo" not in testo or "</albo>" not in testo:
         raise ValueError("risposta inattesa dall'albo")
-    atti = [
-        {campo.tag.replace(NS, ""): " ".join((campo.text or "").split()) for campo in p}
-        for p in radice.iter(NS + "pubblicazione")
-    ]
+    atti = []
+    for blocco in re.findall(r"<pubblicazione>(.*?)</pubblicazione>", testo, re.S):
+        atto = dict.fromkeys(CAMPI, "")
+        for campo in CAMPI:
+            trovato = re.search(rf"<{campo}>(.*?)</{campo}>", blocco, re.S)
+            if trovato:
+                atto[campo] = " ".join(html.unescape(trovato[1]).split())
+        if re.fullmatch(r"\d+/\d+", atto["progressivo"]):
+            atti.append(atto)
+        else:
+            print(f"Atto senza numero ignorato: {atto}", file=sys.stderr)
     return sorted(atti, key=lambda a: [int(x) for x in a["progressivo"].split("/")])
 
 
